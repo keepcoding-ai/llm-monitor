@@ -45,10 +45,15 @@ export function expandHome(p: string): string {
 }
 
 export function readJson<T>(path: string, fallback: T): T {
-  // Ausência é estado inicial legítimo; JSON corrompido é erro alto.
+  // Ausência é estado inicial legítimo; JSON corrompido (ex.: escrita concorrente) avisa e cai no fallback.
   if (!existsSync(path)) return fallback;
   const text = readFileSync(path, "utf8");
-  return JSON.parse(text) as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch (err) {
+    console.warn(`[store] JSON inválido em ${path}; usando fallback (${(err as Error).message})`);
+    return fallback;
+  }
 }
 
 /** `indent: 0` grava compacto (arquivos grandes reescritos a cada ciclo, como offsets.json). */
