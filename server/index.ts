@@ -4,7 +4,7 @@ import { serve } from "@hono/node-server";
 import { streamSSE } from "hono/streaming";
 import { readFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { APP_ROOT, P, appendJsonl, loadConfig, seedState, writeJson, readJson, readJsonl, type Config, type ModelsCatalog } from "./store.ts";
+import { APP_ROOT, P, appendJsonl, loadConfig, seedState, writeJson, readJson, readJsonSoft, readJsonl, type Config, type ModelsCatalog } from "./store.ts";
 import { loadSeries, stats, trimSeries } from "./series.ts";
 import { collectClaude, meta } from "./collector/claude.ts";
 import { collectSoul, activateSoulAccount } from "./collector/soul.ts";
@@ -281,7 +281,7 @@ api.post("/cabe/estimate", async (c) => {
   const { preset, usd } = (await c.req.json()) as { preset: string; usd: number };
   if (!snapshot || !Number.isFinite(usd)) return c.json({ error: "sem dados para estimar" }, 409);
   const w7 = snapshot.verdict.windows.find((w) => w.id === "7d");
-  const sl = readJson<{ session?: string }>(P.statusline, {});
+  const sl = readJsonSoft<{ session?: string }>(P.statusline, {});
   appendJsonl(P.cabeEstimates, [{ at: new Date().toISOString(), preset, usd, usdPerPctWeek: snapshot.cabe.usdPerPctWeek, session: sl.session ?? null, weekResetsAt: w7?.resetsAt ?? null }]);
   return c.json({ ok: true });
 });

@@ -1,7 +1,7 @@
 // Derivados da camada 0: tudo calculado aqui, de forma determinística.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { P, createTailReader, loadConfig, readJson, readJsonl, type ModelsCatalog } from "./store.ts";
+import { P, createTailReader, loadConfig, readJson, readJsonSoft, readJsonl, type ModelsCatalog } from "./store.ts";
 import { records, stats, prices, type UsageRecord } from "./series.ts";
 import { listFlags, raiseFlag, clearFlag } from "./flags.ts";
 import { meta, activeClaudeAccount } from "./collector/claude.ts";
@@ -83,7 +83,7 @@ export function readLimits(now = Date.now()): Limits {
   // sem oficial fresca: a razão entra nas mensagens da reserva, para não parecer que só a statusline falhou
   const offWhy = peek?.state === "unavailable" ? ` Leitura oficial indisponível agora (${peek.reason ?? "sem motivo informado"}).` : "";
   if (!existsSync(P.statusline)) return { state: "missing", reason: `Limites indisponíveis — ative a statusline do monitor no Claude Code (veja o README).${offWhy}` };
-  const s = readJson<StatuslineSnap>(P.statusline, { at: "", keys: [], rateLimits: null });
+  const s = readJsonSoft<StatuslineSnap>(P.statusline, { at: "", keys: [], rateLimits: null });
   const fiveHour = windowOf(s.rateLimits?.five_hour);
   const sevenDay = windowOf(s.rateLimits?.seven_day);
   if (!fiveHour && !sevenDay) {
@@ -155,7 +155,7 @@ export function readHistory(now: number): Reading[] {
 export function buildVerdict(now: number, lastUsageAt: number | null, history: Reading[] = readHistory(now)): Verdict {
   let statusline: Reading | null = null;
   if (existsSync(P.statusline)) {
-    const s = readJson<StatuslineSnap & { session?: string }>(P.statusline, { at: "", keys: [], rateLimits: null });
+    const s = readJsonSoft<StatuslineSnap & { session?: string }>(P.statusline, { at: "", keys: [], rateLimits: null });
     if (s.at) statusline = { at: s.at, session: s.session ?? null, source: "statusline", five: toWin(s.rateLimits?.five_hour), seven: toWin(s.rateLimits?.seven_day) };
   }
   // uso oficial (/api/oauth/usage): fonte primária quando fresco; a statusline é a reserva

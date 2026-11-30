@@ -45,11 +45,17 @@ export function expandHome(p: string): string {
 }
 
 export function readJson<T>(path: string, fallback: T): T {
-  // Ausência é estado inicial legítimo; JSON corrompido (ex.: escrita concorrente) avisa e cai no fallback.
+  // Ausência é estado inicial legítimo; JSON corrompido é erro alto.
   if (!existsSync(path)) return fallback;
   const text = readFileSync(path, "utf8");
+  return JSON.parse(text) as T;
+}
+
+/** Como `readJson`, mas JSON inválido avisa e cai no fallback. Só para arquivos descartáveis e regravados por outros processos (statusline.json). */
+export function readJsonSoft<T>(path: string, fallback: T): T {
+  if (!existsSync(path)) return fallback;
   try {
-    return JSON.parse(text) as T;
+    return JSON.parse(readFileSync(path, "utf8")) as T;
   } catch (err) {
     console.warn(`[store] JSON inválido em ${path}; usando fallback (${(err as Error).message})`);
     return fallback;
