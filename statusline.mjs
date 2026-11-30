@@ -26,8 +26,9 @@ process.stdin.on("end", () => {
   try {
     mkdirSync(STATE, { recursive: true });
     const p = join(STATE, "statusline.json");
-    writeFileSync(p + ".tmp", JSON.stringify(snap, null, 2));
-    renameSync(p + ".tmp", p);
+    const tmp = `${p}.${process.pid}.tmp`; // único por processo: várias sessões rodam a statusline ao mesmo tempo
+    writeFileSync(tmp, JSON.stringify(snap, null, 2));
+    renameSync(tmp, p);
     const pct = (w) => { const v = Number(w?.used_percentage ?? w?.usedPercentage ?? w?.utilization); return Number.isFinite(v) ? { usedPct: v, resetsAt: w.resets_at == null ? null : typeof w.resets_at === "number" ? new Date(w.resets_at < 1e12 ? w.resets_at * 1000 : w.resets_at).toISOString() : String(w.resets_at) } : undefined; };
     if (rl) appendFileSync(join(STATE, "statusline-history.jsonl"), JSON.stringify({ at: snap.at, session: snap.session, five: pct(rl.five_hour), seven: pct(rl.seven_day) }) + "\n");
   } catch { /* nunca quebrar a linha de status do Claude Code */ }
