@@ -29,7 +29,8 @@ import type { Snapshot } from "../shared/snapshot.ts";
 const PORT = Number(process.env.LLM_MONITOR_PORT || 4780);
 
 seedState();
-loadSeries();
+// o ciclo espera a série carregar: coletar em paralelo deduplicaria contra um `seen` pela metade
+const seriesReady = loadSeries();
 loadLayout();
 
 // ------------------------------------------------------------ ciclo da camada 0
@@ -42,11 +43,13 @@ async function cycle() {
   if (collecting) return;
   collecting = true;
   try {
+    await seriesReady;
     const a = await collectClaude((n) => publish("progress", { files: n, records: stats.total }));
     const b = await collectSoul();
     await getOfficialUsage(); // respeita TTL e backoff; nunca lança
     revertTempDefault();
     saveOffsets();
+    trimSeries(); // resume em agregados horários o que saiu da faixa crua e solta o que saiu da janela quente
     collectorError = null;
     snapshot = buildSnapshot();
     writeJson(P.derived, snapshot);

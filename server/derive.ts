@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { P, createTailReader, loadConfig, readJson, readJsonSoft, readJsonl, type ModelsCatalog } from "./store.ts";
-import { records, stats, prices, type UsageRecord } from "./series.ts";
+import { hotRange, ownCostBetween, stats, prices, type UsageRecord } from "./series.ts";
 import { listFlags, raiseFlag, clearFlag } from "./flags.ts";
 import { meta, activeClaudeAccount } from "./collector/claude.ts";
 import { soulPools, soulVocabulary } from "./collector/soul.ts";
@@ -28,7 +28,7 @@ function add(b: Bucket, r: UsageRecord) {
   b.thinking += r.thinking;
   b.total += r.input + r.output + r.cacheWrite + r.cacheRead;
   b.cost += r.cost ?? 0;
-  b.n += 1;
+  b.n += r.n ?? 1; // agregado horário soma várias respostas
 }
 function group(rs: UsageRecord[], key: (r: UsageRecord) => string, top = 12): Named[] {
   const m = new Map<string, Bucket>();
@@ -48,16 +48,8 @@ function startOfDay(t: number) {
 const hhmm = (iso: string | number) => new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const family = (model: string) => (/opus/.test(model) ? "opus" : /sonnet/.test(model) ? "sonnet" : /haiku/.test(model) ? "haiku" : /fable|mythos/.test(model) ? "fable" : model);
 
-/** Primeiro índice com ts >= t (records está ordenado). */
-function since(t: number): UsageRecord[] {
-  let lo = 0, hi = records.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (records[mid].ts < t) lo = mid + 1;
-    else hi = mid;
-  }
-  return records.slice(lo);
-}
+/** Registros com ts >= t, em ordem (um agregado horário que atravessa t entra só com a parte depois de t). */
+const since = (t: number): UsageRecord[] => hotRange(t);
 
 // ------------------------------------------------------------ limites
 
@@ -199,9 +191,10 @@ function buildSemana(v: Verdict, history: Reading[], cc28: UsageRecord[], cabe: 
   const atDayStart = before && (byHour.has(Date.parse(before.t)) || (weekStart != null && weekStart >= day0)) ? before.pct : weekStart != null && weekStart >= day0 ? 0 : null;
   const todayPct = used != null && atDayStart != null ? used - atDayStart : null;
   const own = cc28.filter((r) => !r.platform);
-  const wk = weekStart != null ? own.filter((r) => r.ts >= weekStart) : [];
+  const ownCC = (rs: UsageRecord[]) => rs.filter((r) => r.source === "claude-code" && !r.platform);
+  const wk = weekStart != null ? ownCC(since(weekStart)) : [];
   const cost = wk.reduce((x, r) => x + (r.cost ?? 0), 0);
-  const lastWeek = weekStart != null && own.length && own[0].ts <= weekStart - 7 * D ? own.filter((r) => r.ts >= weekStart - 7 * D && r.ts < weekStart).reduce((x, r) => x + (r.cost ?? 0), 0) : null;
+  const lastWeek = weekStart != null && own.length && own[0].ts <= weekStart - 7 * D ? ownCC(hotRange(weekStart - 7 * D, weekStart)).reduce((x, r) => x + (r.cost ?? 0), 0) : null;
   const share = (rows: Named[]) => rows.map((n) => ({ key: n.key, cost: n.cost, share: cost ? n.cost / cost : 0 }));
   const side = wk.filter((r) => r.side).reduce((x, r) => x + (r.cost ?? 0), 0);
   const slackBelow = !cabe.enoughHistory ? null : cabe.presets.find((p) => p.id === "leve")?.usd ?? null;
@@ -323,7 +316,7 @@ export function buildSnapshot(): Snapshot {
   const now = Date.now();
   const cfg = loadConfig();
   const r28 = since(now - 28 * D);
-  const r7 = r28.filter((r) => r.ts >= now - 7 * D);
+  const r7 = since(now - 7 * D);
   const today0 = startOfDay(now);
   const rToday = r7.filter((r) => r.ts >= today0);
 
@@ -378,12 +371,14 @@ export function buildSnapshot(): Snapshot {
   const wins = windows(ccAll, now);
   const limits = readLimits();
   const auto = autonomy(limits, r7, now);
-  const lastCC = [...r7].reverse().find((r) => r.source === "claude-code" && !r.platform);
+  // última resposta do Claude Code próprio (num agregado horário, a última dele é tsMax)
+  let lastCC: number | null = null;
+  for (const r of r7) if (r.source === "claude-code" && !r.platform) lastCC = Math.max(lastCC ?? 0, r.tsMax ?? r.ts);
   const history = readHistory(now);
-  const verdict = buildVerdict(now, lastCC?.ts ?? null, history);
+  const verdict = buildVerdict(now, lastCC, history);
   const cc28 = r28.filter((r) => r.source === "claude-code");
-  const cabe = buildCabe(cc28, history, now);
-  checkEstimates(cc28, history, now);
+  const cabe = buildCabe(cc28, history, now, (a, b) => ownCostBetween(a, b, now - 8 * D));
+  checkEstimates(cc28, history, now, (a, b) => ownCostBetween(a, b, now - 28 * D));
   const semana = buildSemana(verdict, history, cc28, cabe, now);
 
   rateJumpRule(r7, now);
