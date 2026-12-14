@@ -2,8 +2,11 @@
 # llm-monitor — sobe, consulta e para o LLM Monitor (espelha a skill llm-monitor).
 # LLM_MONITOR_DIR so existe para teste; o padrao e fixo.
 APP_DIR="${LLM_MONITOR_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-RUN_DIR="/c/atrium/.tmp/llm-monitor"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUN_DIR="${LLM_MONITOR_RUN_DIR:-/c/atrium/.tmp/llm-monitor}"
 PID_FILE="$RUN_DIR/run.pid"
+WATCH_PID_FILE="$RUN_DIR/watch.pid"
+HEAP="${LLM_MONITOR_HEAP:-96}"
 PORT="${LLM_MONITOR_PORT:-4780}"
 URL="http://localhost:$PORT/llm-monitor/"
 
@@ -28,6 +31,24 @@ is_ours() {
   local w m; w="$(cygpath -w "$APP_DIR" 2>/dev/null)"; m="$(cygpath -m "$APP_DIR" 2>/dev/null)"
   echo "$cl" | grep -qiF "dist-server" || return 1
   echo "$cl" | grep -qiF -e "$w" -e "$m" -e "$APP_DIR"
+}
+
+# true se $1 e o vigia deste RUN_DIR (linha de comando com llm-monitor-watch.ps1 e o RUN_DIR)
+is_watcher() {
+  local cl; cl="$(cmdline_of "$1")"
+  [ -z "$cl" ] && return 1
+  local w m; w="$(cygpath -w "$RUN_DIR" 2>/dev/null)"; m="$(cygpath -m "$RUN_DIR" 2>/dev/null)"
+  echo "$cl" | grep -qiF "llm-monitor-watch.ps1" || return 1
+  echo "$cl" | grep -qiF -e "$w" -e "$m"
+}
+
+# rotaciona err.log nao vazio para err.<data>.log e guarda so os 5 mais novos
+rotate_logs() {
+  local e="$RUN_DIR/err.log"
+  [ -s "$e" ] && mv "$e" "$RUN_DIR/err.$(date +%Y%m%d-%H%M%S).log"
+  local old; old="$(ls -1t "$RUN_DIR"/err.2*.log 2>/dev/null | tail -n +6)"
+  [ -n "$old" ] && echo "$old" | while read -r f; do rm -f "$f"; done
+  return 0
 }
 
 # true se precisa buildar: dist/ ou dist-server/ ausentes ou mais velhos que src/ ou server/
@@ -72,11 +93,24 @@ cmd_status() {
   if [ "$c" = "200" ]; then echo "llm-monitor: UP at $URL"; else echo "llm-monitor: DOWN (http $c)"; fi
   print_pids
   [ -f "$PID_FILE" ] && echo "run.pid: $(cat "$PID_FILE")"
+  local wp=""; [ -f "$WATCH_PID_FILE" ] && wp="$(tr -d '\r\n ' < "$WATCH_PID_FILE")"
+  if [ -n "$wp" ] && is_watcher "$wp"; then echo "watcher: alive (PID $wp)"; else echo "watcher: not running"; fi
+  if [ "$c" != "200" ] && [ -s "$RUN_DIR/err.log" ]; then
+    echo "last lines of $RUN_DIR/err.log:"; tail -n 5 "$RUN_DIR/err.log"
+  fi
   [ "$c" = "200" ]
 }
 
 cmd_stop() {
   local pids="" p
+  if [ -f "$WATCH_PID_FILE" ]; then
+    p="$(tr -d '\r\n ' < "$WATCH_PID_FILE")"
+    if [ -n "$p" ] && is_watcher "$p"; then
+      if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] would stop watcher PID $p"
+      else taskkill //PID "$p" //F >/dev/null 2>&1 && echo "stopped watcher PID $p" || echo "watcher PID $p already gone"; fi
+    elif [ -n "$p" ]; then echo "PID $p (watch.pid) does not look like the watcher - NOT touching it"; fi
+    [ "$DRY_RUN" = "1" ] || rm -f "$WATCH_PID_FILE"
+  fi
   [ -f "$PID_FILE" ] && pids="$(cat "$PID_FILE" | tr -d '\r\n ')|1"
   local list=""
   [ -n "$pids" ] && list="$pids"
@@ -137,23 +171,29 @@ R
     echo "building (dist/ missing or older than sources)..."
     (cd "$APP_DIR" && npm run build) || { echo "build failed"; return 1; }
   fi
+  rotate_logs
+  rm -f "$PID_FILE"
   local winpath; winpath="$(cygpath -w "$APP_DIR")"
-  local pid
-  pid="$(LLM_MONITOR_PORT="$PORT" WSLENV= powershell.exe -NoProfile -Command "\$p = Start-Process -FilePath node -ArgumentList '--max-old-space-size=96','--max-semi-space-size=1','$winpath\dist-server\index.mjs' -WorkingDirectory '$winpath' -WindowStyle Hidden -PassThru; \$p.Id" | tr -d '\r\n ')"
-  [ -z "$pid" ] && { echo "failed to launch"; return 1; }
-  echo "$pid" > "$PID_FILE"
-  echo "launching (PID $pid), waiting for $URL ..."
+  local winrun; winrun="$(cygpath -w "$RUN_DIR")"
+  local winscript; winscript="$(cygpath -w "$SCRIPT_DIR/llm-monitor-watch.ps1")"
+  local wpid
+  wpid="$(powershell.exe -NoProfile -Command "\$p = Start-Process -FilePath powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','$winscript','-AppDir','$winpath','-RunDir','$winrun','-Port','$PORT','-Heap','$HEAP' -WindowStyle Hidden -PassThru; \$p.Id" | tr -d '\r\n ')"
+  [ -z "$wpid" ] && { echo "failed to launch watcher"; return 1; }
+  echo "$wpid" > "$WATCH_PID_FILE"
+  local i pid=""
+  for i in $(seq 1 20); do [ -s "$PID_FILE" ] && { pid="$(tr -d '\r\n ' < "$PID_FILE")"; break; }; sleep 1; done
+  echo "launching (watcher PID $wpid, server PID ${pid:-?}), waiting for $URL ..."
   local i
   for i in $(seq 1 60); do
     [ "$(http_code)" = "200" ] && break
     sleep 1
   done
   if [ "$(http_code)" = "200" ]; then
-    echo "llm-monitor up: $URL (launcher PID $pid)"
+    echo "llm-monitor up: $URL (watcher PID $wpid)"
     print_pids
     open_browser
   else
-    echo "timeout: not answering after 60s (launcher PID $pid)"; return 1
+    echo "timeout: not answering after 60s (watcher PID $wpid)"; return 1
   fi
 }
 
