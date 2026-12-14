@@ -86,7 +86,11 @@ export function learnRate(history: Reading[], costBetween: (a: number, b: number
 // presets só do histórico real: sem janelas suficientes, não há preset (nada inventado)
 const WINDOWS_NEEDED = 8;
 
-export function buildCabe(cc28: UsageRecord[], history: Reading[], now: number): Cabe {
+/** `between(a, b)`: custo próprio com a < ts <= b. Por padrão sai dos próprios registros; o servidor passa a
+ *  soma exata por resposta (a série em memória só guarda agregados horários além das últimas horas). */
+export type CostBetween = (a: number, b: number) => number;
+
+export function buildCabe(cc28: UsageRecord[], history: Reading[], now: number, costBetween?: CostBetween): Cabe {
   const own = cc28.filter((r) => !r.platform);
   const wins = fiveHourWindows(own).filter((w) => w.end <= now && w.cost > 0);
   const costs = wins.map((w) => w.cost).sort((a, b) => a - b);
@@ -102,7 +106,7 @@ export function buildCabe(cc28: UsageRecord[], history: Reading[], now: number):
         { id: "agentes", label: "time de agentes", usd: percentile(costs, 0.95), basis: `p95 de ${costs.length} janelas de 5 h` },
       ];
   if (fableHour != null) presets.push({ id: "fable", label: "Fable 1 h", usd: fableHour, basis: `média de ${fableHours.size} horas com Fable` });
-  const between = costIndex(own.filter((r) => r.ts >= now - 8 * D));
+  const between = costBetween ?? costIndex(own.filter((r) => r.ts >= now - 8 * D));
   const wk = learnRate(history, between, "seven");
   const fh = learnRate(history, between, "five");
   return { presets, enoughHistory, windowsClosed: costs.length, windowsNeeded: WINDOWS_NEEDED, historySince: own.length ? new Date(own[0].ts).toISOString() : null, usdPerPctWeek: wk.usdPerPct, usdPerPct5h: fh.usdPerPct, pairsWeek: wk.pairs, pairs5h: fh.pairs };
@@ -114,11 +118,11 @@ export type CabeEstimate = { at: string; preset: string; usd: number; usdPerPctW
 type CabeCheck = { at: string; estimateAt: string; predictedPct: number; actualPct: number; errorPct: number };
 
 /** Depois de uma janela de 5 h, compara a conversão usada na estimativa com o que as leituras oficiais mostraram. */
-export function checkEstimates(cc: UsageRecord[], history: Reading[], now: number) {
+export function checkEstimates(cc: UsageRecord[], history: Reading[], now: number, costBetween?: CostBetween) {
   const ests = readJsonl<CabeEstimate>(P.cabeEstimates);
   if (!ests.length) return;
   const done = new Set(readJsonl<CabeCheck>(P.cabeChecks).map((c) => c.estimateAt));
-  const between = costIndex(cc.filter((r) => !r.platform));
+  const between = costBetween ?? costIndex(cc.filter((r) => !r.platform));
   for (const e of ests) {
     const t0 = Date.parse(e.at);
     const t1 = t0 + 5 * H;
